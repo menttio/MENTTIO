@@ -119,7 +119,7 @@ Deno.serve(async (req) => {
       return Response.json({ error: 'Tienes que iniciar sesión' }, { status: 401 });
     }
 
-    const salida = { copiadas: 0, errores: [] };
+    const salida: { copiadas: number; errores: string[]; pendientes_para_la_siguiente?: boolean } = { copiadas: 0, errores: [] };
     let restantes = MAX_POR_EJECUCION;
 
     let perfiles = [];
