@@ -60,6 +60,14 @@ export default function GoogleCalendarSync({ userEmail, userType, returnUrl, onC
         setLoading(false);
         if (isConnected) {
           showToast('success', '¡Google Calendar conectado correctamente!');
+          // Al conectar (o reconectar) se copian las clases futuras que aun no estan en el
+          // calendario. Antes solo se copiaban al crearlas, y reconectar no recuperaba nada.
+          base44.functions.invoke('syncCalendarPending', {})
+            .then((r) => {
+              const n = r?.data?.copiadas || 0;
+              if (n > 0) showToast('success', `Google Calendar conectado: ${n} clase${n === 1 ? '' : 's'} añadida${n === 1 ? '' : 's'} a tu calendario.`);
+            })
+            .catch((e) => console.error('syncCalendarPending:', e));
           if (onConnected) onConnected();
         } else {
           showToast('error', 'La autorización se completó pero no se pudo confirmar la conexión.');
