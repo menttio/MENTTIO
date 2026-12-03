@@ -40,11 +40,22 @@ Deno.serve(async (req) => {
       .map((f) => ({ url: String(f.url), name: String(f.name || '') }));
     if (files.length === 0) return Response.json({ error: 'No hay archivos nuevos' }, { status: 400 });
 
-    const destino = Deno.env.get('N8N_FILE_UPLOAD_WEBHOOK_URL');
+    // 03/12/2026: el profesor no recibia estos correos. La direccion propia de este aviso puede
+    // seguir apuntando al n8n antiguo; la de reservas nuevas si llega al worker (esos correos
+    // salen). Se usa esa misma, con su clave, cambiando solo la ruta a /subir-archivos.
+    let destino = '';
+    try {
+      const base = new URL(Deno.env.get('N8N_WEBHOOK_URL') || '');
+      base.pathname = '/subir-archivos';
+      destino = base.toString();
+    } catch {
+      destino = Deno.env.get('N8N_FILE_UPLOAD_WEBHOOK_URL') || '';
+    }
     if (!destino) {
-      console.error('Falta N8N_FILE_UPLOAD_WEBHOOK_URL');
+      console.error('Falta la direccion del worker');
       return Response.json({ error: 'Webhook URL not configured' }, { status: 500 });
     }
+    console.log(`Aviso de archivos hacia ${new URL(destino).host}${new URL(destino).pathname}`);
 
     const alumno = String(plaza.student_name || '').split(' ');
     const profesor = String(b.teacher_name || '').split(' ');
