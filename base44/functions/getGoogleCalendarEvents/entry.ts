@@ -96,7 +96,14 @@ Deno.serve(async (req) => {
     const data = await response.json();
 
     // Transform events to our format
-    const events = (data.items || []).map((event, idx) => {
+    // 03/12/2026: se quitan los eventos que creo la propia app al copiar una clase al calendario
+    // (syncGoogleCalendar / syncCalendarPending los marcan con "ID reserva: ..." en la
+    // descripcion). La clase ya sale como reserva de Menttio; sin esto aparecia dos veces en el
+    // calendario de la app. Aqui solo quedan los eventos creados fuera de Menttio. Para la
+    // disponibilidad no cambia nada: ese hueco ya lo ocupa la propia reserva.
+    const deFuera = (data.items || []).filter((event) => !/ID reserva:/.test(event.description || ''));
+
+    const events = deFuera.map((event, idx) => {
       const start = event.start.dateTime || event.start.date;
       const end = event.end.dateTime || event.end.date;
       
