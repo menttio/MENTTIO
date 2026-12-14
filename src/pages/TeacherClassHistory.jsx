@@ -29,7 +29,8 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover';
 import { Calendar as CalendarPicker } from '@/components/ui/calendar';
-import { parseISO, isBefore, startOfDay, format } from 'date-fns';
+import { parseISO, isBefore, startOfDay, format, startOfWeek, endOfWeek, startOfMonth, endOfMonth, subMonths, addDays } from 'date-fns';
+import { useIsMobile } from '@/hooks/use-mobile';
 import { es } from 'date-fns/locale';
 import { motion } from 'framer-motion';
 import BookingCard from '../components/booking/BookingCard';
@@ -42,10 +43,19 @@ export default function TeacherClassHistory() {
   const [bookings, setBookings] = useState([]);
   const [teacher, setTeacher] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [filter, setFilter] = useState('all');
+  // Se puede llegar con la pestaña ya elegida (?tab=unpaid), por ejemplo desde el aviso de
+  // pagos por confirmar de Inicio.
+  const [filter, setFilter] = useState(() => {
+    const tab = new URLSearchParams(window.location.search).get('tab');
+    return ['all', 'upcoming', 'completed', 'paid', 'unpaid'].includes(tab) ? tab : 'all';
+  });
+  const isMobile = useIsMobile();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedStudent, setSelectedStudent] = useState('all');
-  const [sortBy, setSortBy] = useState('date_desc');
+  // "Todas" va del futuro al pasado; el resto de pestañas, de lo más cercano a hoy a lo más lejano.
+  const [sortBy, setSortBy] = useState(() => (
+    new URLSearchParams(window.location.search).get('tab') && filter !== 'all' ? 'closest' : 'future_first'
+  ));
   const [editingBooking, setEditingBooking] = useState(null);
   const [dateRange, setDateRange] = useState({ from: null, to: null });
   const [showCreateDialog, setShowCreateDialog] = useState(false);
@@ -82,20 +92,39 @@ export default function TeacherClassHistory() {
 
   const now = new Date();
 
+  const inicioDe = (b) => new Date(`${b.date}T${b.start_time || '00:00'}`);
+  const finDe = (b) => new Date(`${b.date}T${b.end_time || b.start_time || '23:59'}`);
+
+  // Cada pestaña abre con el orden que tiene sentido en ella; después se puede cambiar.
+  const cambiarPestana = (valor) => {
+    setFilter(valor);
+    setSortBy(valor === 'all' ? 'future_first' : 'closest');
+  };
+
+  const hoy = startOfDay(now);
+  const atajosFecha = [
+    { etiqueta: 'Hoy', rango: { from: hoy, to: hoy } },
+    { etiqueta: 'Esta semana', rango: { from: startOfWeek(hoy, { weekStartsOn: 1 }), to: startOfDay(endOfWeek(hoy, { weekStartsOn: 1 })) } },
+    { etiqueta: 'Próximos 7 días', rango: { from: hoy, to: addDays(hoy, 7) } },
+    { etiqueta: 'Este mes', rango: { from: startOfMonth(hoy), to: startOfDay(endOfMonth(hoy)) } },
+    { etiqueta: 'Mes pasado', rango: { from: startOfMonth(subMonths(hoy, 1)), to: startOfDay(endOfMonth(subMonths(hoy, 1))) } },
+  ];
+
   // Get unique students for filter
   const uniqueStudents = [...new Set(bookings.map(b => b.student_name))].sort();
 
   const filteredBookings = bookings
     .filter(booking => {
-      const bookingDateTime = new Date(`${booking.date}T${booking.start_time}`);
-      const isPast = isBefore(bookingDateTime, now);
+      // Una clase cuenta como pasada cuando TERMINA, no cuando empieza: mientras está en
+      // curso sigue en "Próximas".
+      const isPast = booking.status === 'completed' || isBefore(finDe(booking), now);
       
       // Status filter
       if (filter === 'upcoming') {
         return booking.status === 'scheduled' && !isPast;
       }
       if (filter === 'completed') {
-        return booking.status === 'completed' || (booking.status === 'scheduled' && isPast);
+        return isPast;
       }
       if (filter === 'unpaid') {
         return (booking.payment_status === 'pending' || booking.payment_status === 'pending_confirmation') && booking.status !== 'cancelled' && (booking.status === 'completed' || isPast);
@@ -139,10 +168,13 @@ export default function TeacherClassHistory() {
     })
     .sort((a, b) => {
       // Sort
-      const dateA = new Date(a.date);
-      const dateB = new Date(b.date);
-      if (sortBy === 'date_desc') return dateB - dateA;
-      if (sortBy === 'date_asc') return dateA - dateB;
+      const tA = inicioDe(a).getTime();
+      const tB = inicioDe(b).getTime();
+      const ahora = now.getTime();
+      if (sortBy === 'future_first') return tB - tA;
+      if (sortBy === 'past_first') return tA - tB;
+      if (sortBy === 'closest') return Math.abs(tA - ahora) - Math.abs(tB - ahora);
+      if (sortBy === 'farthest') return Math.abs(tB - ahora) - Math.abs(tA - ahora);
       return 0;
     });
 
@@ -340,17 +372,31 @@ export default function TeacherClassHistory() {
                     format(dateRange.from, 'dd/MM/yyyy')
                   )
                 ) : (
-                  'Seleccionar fechas'
+                  'Filtrar por fechas'
                 )}
               </Button>
             </PopoverTrigger>
-            <PopoverContent className="w-auto p-0" align="end">
+            <PopoverContent className="w-auto p-0 max-w-[calc(100vw-1.5rem)]" align="end">
+              <div className={`flex flex-wrap gap-2 p-3 border-b ${isMobile ? 'max-w-[276px]' : ''}`}>
+                {atajosFecha.map(({ etiqueta, rango }) => (
+                  <Button
+                    key={etiqueta}
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setDateRange(rango)}
+                    className="h-7 px-2.5 text-xs border-gray-200 text-[#404040] hover:border-[#1fa37e] hover:bg-[#41f2c0]/10"
+                  >
+                    {etiqueta}
+                  </Button>
+                ))}
+              </div>
               <CalendarPicker
                 mode="range"
                 selected={dateRange}
-                onSelect={setDateRange}
+                onSelect={(rango) => setDateRange(rango || { from: null, to: null })}
                 locale={es}
-                numberOfMonths={2}
+                weekStartsOn={1}
+                numberOfMonths={isMobile ? 1 : 2}
               />
               {(dateRange.from || dateRange.to) && (
                 <div className="p-3 border-t">
@@ -370,7 +416,7 @@ export default function TeacherClassHistory() {
 
         <div className="flex flex-col lg:flex-row gap-4 items-start lg:items-center">
           {/* Status Tabs */}
-          <Tabs value={filter} onValueChange={setFilter} className="flex-1 w-full overflow-x-auto">
+          <Tabs value={filter} onValueChange={cambiarPestana} className="flex-1 w-full overflow-x-auto">
             <TabsList className="bg-gray-100 w-full lg:w-auto justify-start lg:justify-center">
               <TabsTrigger value="all" className="text-xs sm:text-sm whitespace-nowrap">Todas</TabsTrigger>
               <TabsTrigger value="upcoming" className="text-xs sm:text-sm whitespace-nowrap">Próximas</TabsTrigger>
@@ -382,12 +428,14 @@ export default function TeacherClassHistory() {
 
           {/* Sort */}
           <Select value={sortBy} onValueChange={setSortBy}>
-            <SelectTrigger className="w-full md:w-40">
+            <SelectTrigger className="w-full lg:w-56" aria-label="Ordenar clases">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="date_desc">Más recientes</SelectItem>
-              <SelectItem value="date_asc">Más antiguas</SelectItem>
+              <SelectItem value="future_first">Del futuro al pasado</SelectItem>
+              <SelectItem value="past_first">Del pasado al futuro</SelectItem>
+              <SelectItem value="closest">Más cercanas a hoy</SelectItem>
+              <SelectItem value="farthest">Más alejadas de hoy</SelectItem>
             </SelectContent>
           </Select>
         </div>
