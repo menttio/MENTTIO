@@ -19,7 +19,9 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
@@ -372,7 +374,7 @@ export default function TeacherClassHistory() {
                     format(dateRange.from, 'dd/MM/yyyy')
                   )
                 ) : (
-                  'Filtrar por fechas'
+                  'Rango de fechas'
                 )}
               </Button>
             </PopoverTrigger>
@@ -428,14 +430,20 @@ export default function TeacherClassHistory() {
 
           {/* Sort */}
           <Select value={sortBy} onValueChange={setSortBy}>
-            <SelectTrigger className="w-full lg:w-56" aria-label="Ordenar clases">
+            <SelectTrigger className="w-full lg:w-72" aria-label="Ordenar por">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="future_first">Del futuro al pasado</SelectItem>
-              <SelectItem value="past_first">Del pasado al futuro</SelectItem>
-              <SelectItem value="closest">Más cercanas a hoy</SelectItem>
-              <SelectItem value="farthest">Más alejadas de hoy</SelectItem>
+              <SelectGroup>
+                <SelectLabel className="text-xs font-medium text-gray-400">Ordenar por fecha</SelectLabel>
+                <SelectItem value="future_first">De más recientes a más antiguas</SelectItem>
+                <SelectItem value="past_first">De más antiguas a más recientes</SelectItem>
+              </SelectGroup>
+              <SelectGroup>
+                <SelectLabel className="text-xs font-medium text-gray-400">Ordenar por proximidad a hoy</SelectLabel>
+                <SelectItem value="closest">Más próximas primero</SelectItem>
+                <SelectItem value="farthest">Más lejanas primero</SelectItem>
+              </SelectGroup>
             </SelectContent>
           </Select>
         </div>
