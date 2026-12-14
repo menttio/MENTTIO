@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { createPageUrl } from '../utils';
 import { base44 } from '@/api/base44Client';
+import { accionReserva } from '@/lib/reservas';
 import InteractiveTour from '../components/teacher/InteractiveTour';
 import SetupChecklist from '../components/teacher/SetupChecklist';
 import { 
@@ -12,8 +13,22 @@ import {
   BookOpen,
   Euro,
   Star,
-  Repeat
+  Repeat,
+  Video,
+  AlertCircle,
+  CheckCircle2,
+  XCircle,
+  CreditCard,
+  Loader2
 } from 'lucide-react';
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+} from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { format, parseISO, isAfter, startOfDay, startOfMonth, endOfMonth, isWithinInterval } from 'date-fns';
@@ -30,6 +45,13 @@ export default function TeacherDashboard() {
   const [loading, setLoading] = useState(true);
   const [showTour, setShowTour] = useState(false);
   const [showRecurringDialog, setShowRecurringDialog] = useState(false);
+  // Pagos que un alumno dice haber hecho (Bizum) y que el profesor tiene que confirmar.
+  const [pagosPorConfirmar, setPagosPorConfirmar] = useState([]);
+  const [showPagos, setShowPagos] = useState(false);
+  const [respondiendoPago, setRespondiendoPago] = useState(null);
+  const [errorPago, setErrorPago] = useState('');
+  const [, setTick] = useState(0);
+  const navigate = useNavigate();
 
   const loadData = async () => {
     try {
@@ -49,11 +71,25 @@ export default function TeacherDashboard() {
         // Only fetch scheduled (for upcoming) + this month completed (for earnings stats)
         const today = new Date().toISOString().split('T')[0];
         const monthStart = new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().split('T')[0];
-        const [scheduledBookings, completedBookings] = await Promise.all([
+        const [scheduledBookings, completedBookings, enVerificacion] = await Promise.all([
           base44.entities.Booking.filter({ teacher_email: user.email, status: 'scheduled' }, 'date', 50),
-          base44.entities.Booking.filter({ teacher_email: user.email, status: 'completed' }, '-date', 200)
+          base44.entities.Booking.filter({ teacher_email: user.email, status: 'completed' }, '-date', 200),
+          base44.entities.Booking.filter({ teacher_email: user.email, payment_status: 'pending_confirmation' }, '-date', 50)
         ]);
         setBookings([...scheduledBookings, ...completedBookings]);
+
+        // El aviso se abre solo cuando hay alguna solicitud que todavía no se ha enseñado en
+        // esta sesión: así no salta cada vez que se vuelve a Inicio, pero una nueva sí avisa.
+        const porConfirmar = enVerificacion.filter(b => b.status !== 'cancelled');
+        setPagosPorConfirmar(porConfirmar);
+        let vistos = [];
+        try {
+          vistos = JSON.parse(sessionStorage.getItem('menttio_pagos_por_confirmar_vistos') || '[]');
+        } catch { vistos = []; }
+        if (porConfirmar.some(b => !vistos.includes(b.id))) {
+          setShowPagos(true);
+          sessionStorage.setItem('menttio_pagos_por_confirmar_vistos', JSON.stringify(porConfirmar.map(b => b.id)));
+        }
       }
     } catch (error) {
       console.error(error);
@@ -64,15 +100,53 @@ export default function TeacherDashboard() {
 
   useEffect(() => {
     loadData();
+    // La pantalla se repinta cada medio minuto (para que la clase con enlace desaparezca al
+    // terminar) y recarga los datos cada dos, por si el enlace se crea con Inicio abierto.
+    const repintar = setInterval(() => setTick(t => t + 1), 30000);
+    const recargar = setInterval(() => {
+      if (document.visibilityState === 'visible') loadData();
+    }, 120000);
+    return () => {
+      clearInterval(repintar);
+      clearInterval(recargar);
+    };
   }, []);
+
+  const responderPago = async (booking, estado) => {
+    setErrorPago('');
+    setRespondiendoPago(booking.id);
+    try {
+      await accionReserva('pago', { booking_id: booking.id, estado });
+      const restantes = pagosPorConfirmar.filter(b => b.id !== booking.id);
+      setPagosPorConfirmar(restantes);
+      if (restantes.length === 0) setShowPagos(false);
+      loadData();
+    } catch (e) {
+      setErrorPago(e.message);
+    } finally {
+      setRespondiendoPago(null);
+    }
+  };
 
   const now = new Date();
   const monthStart = startOfMonth(now);
   const monthEnd = endOfMonth(now);
 
+  const inicioDe = (b) => new Date(`${b.date}T${b.start_time || '00:00'}`);
+  const finDe = (b) => new Date(`${b.date}T${b.end_time || b.start_time || '23:59'}`);
+
+  // Clases con el enlace de la videollamada ya creado (queda poco o están en curso). Van lo
+  // primero de Inicio y se quitan solas cuando la clase termina.
+  const clasesConEnlace = bookings
+    .filter(b => b.status === 'scheduled' && b.meet_link && isAfter(finDe(b), now))
+    .sort((a, b) => inicioDe(a) - inicioDe(b));
+  const hayClaseEnCurso = clasesConEnlace.some(b => !isAfter(inicioDe(b), now));
+  const idsConEnlace = new Set(clasesConEnlace.map(b => b.id));
+
+  // Una clase sigue siendo "próxima" hasta que termina, incluidas las de hoy.
   const upcomingBookings = bookings
-    .filter(b => b.status === 'scheduled' && isAfter(parseISO(b.date), startOfDay(now)))
-    .sort((a, b) => new Date(a.date) - new Date(b.date))
+    .filter(b => b.status === 'scheduled' && isAfter(finDe(b), now) && !idsConEnlace.has(b.id))
+    .sort((a, b) => inicioDe(a) - inicioDe(b))
     .slice(0, 5);
 
   const thisMonthBookings = bookings.filter(b => {
@@ -140,6 +214,69 @@ export default function TeacherDashboard() {
           {format(now, "EEEE, d 'de' MMMM", { locale: es })} · {scheduledClasses} {scheduledClasses === 1 ? 'clase programada' : 'clases programadas'}
         </p>
       </motion.div>
+
+      {/* Clase con la videollamada lista: lo primero que ve el profesor. */}
+      {clasesConEnlace.length > 0 && (
+        <motion.div
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="mb-8 rounded-2xl border-2 border-[#41f2c0] bg-[#41f2c0]/10 p-4 sm:p-5"
+        >
+          <div className="flex items-center gap-3 mb-4">
+            <div className="w-10 h-10 rounded-xl bg-[#41f2c0] flex items-center justify-center flex-shrink-0">
+              <Video className="text-[#404040]" size={20} />
+            </div>
+            <div className="min-w-0">
+              <h2 className="text-base sm:text-xl font-semibold text-[#404040]">
+                {hayClaseEnCurso ? 'Tienes una clase en curso' : 'Tu clase está a punto de empezar'}
+              </h2>
+              <p className="text-sm text-gray-500">El enlace de la videollamada ya está listo.</p>
+            </div>
+          </div>
+          <div className="space-y-4">
+            {clasesConEnlace.map((booking) => (
+              <BookingCard
+                key={booking.id}
+                booking={booking}
+                userRole="teacher"
+                onRefresh={loadData}
+              />
+            ))}
+          </div>
+        </motion.div>
+      )}
+
+      {/* Pagos por confirmar: queda a la vista aunque se haya cerrado el aviso. */}
+      {pagosPorConfirmar.length > 0 && (
+        <motion.div
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="mb-8 bg-blue-50 border border-blue-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center gap-3"
+        >
+          <div className="flex items-start gap-3 flex-1 min-w-0">
+            <AlertCircle className="text-blue-500 flex-shrink-0 mt-0.5" size={20} />
+            <div className="min-w-0">
+              <p className="text-sm font-medium text-blue-800">
+                {pagosPorConfirmar.length === 1
+                  ? 'Tienes 1 pago por confirmar'
+                  : `Tienes ${pagosPorConfirmar.length} pagos por confirmar`}
+              </p>
+              <p className="text-xs text-blue-600">
+                {pagosPorConfirmar.length === 1
+                  ? `${pagosPorConfirmar[0].student_name} dice haber pagado por Bizum.`
+                  : 'Varios alumnos dicen haber pagado por Bizum.'}
+              </p>
+            </div>
+          </div>
+          <Button
+            size="sm"
+            onClick={() => { setErrorPago(''); setShowPagos(true); }}
+            className="bg-[#41f2c0] hover:bg-[#35d4a7] text-[#404040] w-full sm:w-auto"
+          >
+            Revisar
+          </Button>
+        </motion.div>
+      )}
 
       {/* Lo que le falta para dar su primera clase. Se quita sola al completarse, y va antes
           que las estadísticas porque el primer día esas son cuatro ceros. */}
@@ -339,6 +476,92 @@ export default function TeacherDashboard() {
         )}
       </motion.div>
     </div>
+      {/* Aviso de pagos por confirmar, con el mismo formato que el recordatorio de pago del alumno. */}
+      <Dialog open={showPagos && pagosPorConfirmar.length > 0} onOpenChange={setShowPagos}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <div className="flex items-center gap-3 mb-2">
+              <div className="w-12 h-12 rounded-full bg-blue-100 flex items-center justify-center flex-shrink-0">
+                <AlertCircle className="text-blue-500" size={24} />
+              </div>
+              <DialogTitle className="text-xl">Pagos por confirmar</DialogTitle>
+            </div>
+            <DialogDescription>
+              {pagosPorConfirmar.length === 1
+                ? 'Un alumno dice haber pagado una clase por Bizum. Confirma si lo has recibido.'
+                : 'Estos alumnos dicen haber pagado sus clases por Bizum. Confirma si lo has recibido.'}
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-3 max-h-72 overflow-y-auto py-2">
+            {pagosPorConfirmar.map((booking) => (
+              <div
+                key={booking.id}
+                className="p-3 bg-blue-50 border border-blue-200 rounded-lg"
+              >
+                <div className="flex items-center justify-between">
+                  <div className="flex-1 min-w-0">
+                    <p className="font-medium text-[#404040] truncate">{booking.student_name}</p>
+                    <p className="text-sm text-gray-500 truncate">{booking.subject_name}</p>
+                    <p className="text-xs text-gray-400">
+                      {format(parseISO(booking.date), "d 'de' MMM", { locale: es })} · {booking.start_time}
+                    </p>
+                  </div>
+                  <div className="text-right ml-3">
+                    <p className="font-bold text-blue-700">{booking.price}€</p>
+                  </div>
+                </div>
+                <div className="flex gap-2 mt-3">
+                  <Button
+                    size="sm"
+                    disabled={respondiendoPago === booking.id}
+                    onClick={() => responderPago(booking, 'paid')}
+                    className="flex-1 bg-green-500 hover:bg-green-600 text-white"
+                  >
+                    {respondiendoPago === booking.id
+                      ? <Loader2 size={14} className="mr-1 animate-spin" />
+                      : <CheckCircle2 size={14} className="mr-1" />}
+                    Sí, recibido
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={respondiendoPago === booking.id}
+                    onClick={() => responderPago(booking, 'pending')}
+                    className="flex-1 border-red-300 text-red-500 hover:bg-red-50"
+                  >
+                    <XCircle size={14} className="mr-1" />
+                    No lo recibí
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {errorPago && <p className="text-sm text-red-500">{errorPago}</p>}
+
+          <DialogFooter className="flex-col sm:flex-row gap-2">
+            <Button
+              variant="outline"
+              onClick={() => setShowPagos(false)}
+              className="w-full sm:w-auto"
+            >
+              Cerrar
+            </Button>
+            <Button
+              onClick={() => {
+                setShowPagos(false);
+                navigate(createPageUrl('TeacherClassHistory') + '?tab=unpaid');
+              }}
+              className="w-full sm:w-auto bg-[#41f2c0] hover:bg-[#35d4a7] text-[#404040]"
+            >
+              <CreditCard size={16} className="mr-2" />
+              Ver mis clases
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       {teacher && (
         <CreateRecurringBookingDialog
           open={showRecurringDialog}
